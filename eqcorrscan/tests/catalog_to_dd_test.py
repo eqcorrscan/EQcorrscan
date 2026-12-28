@@ -9,8 +9,10 @@ import numpy as np
 from collections import Counter, namedtuple
 from http.client import IncompleteRead
 
-from obspy import UTCDateTime, Stream
+from obspy import UTCDateTime, Stream, Trace
 from obspy.clients.fdsn import Client
+from obspy.core.event import (
+    Catalog, Event, Origin, Pick, WaveformStreamID)
 from obspy.geodetics import gps2dist_azimuth
 
 from eqcorrscan.utils.catalog_to_dd import (
@@ -55,6 +57,81 @@ class TestHelperObjects(unittest.TestCase):
                 _DTObs(station="GCSZ", tt1=0.263, tt2=1.50,
                        weight=1.0, phase="IAML"),
             ]
+
+
+class TestCorrelationTiming(unittest.TestCase):
+    """ Check dt.cc times against synthetics with known arrival times. """
+    samp_rate = 100.0
+
+    @staticmethod
+    def wavelet(t):
+        return (np.exp(-((t - .3) / .15) ** 2) *
+                np.cos(10 * np.pi * (t - .3)) +
+                0.6 * np.exp(-((t - .7) / .2) ** 2) *
+                np.sin(8 * np.pi * (t - .7)))
+
+    def make_event(self, origin_time, arrivals):
+        """ arrivals: list of (seed-id, phase, arrival-time, pick-time) """
+        event = Event(origins=[Origin(
+            time=origin_time, latitude=0, longitude=0, depth=10000)])
+        stream = Stream()
+        times = np.arange(2000) / self.samp_rate
+        for seed_id, phase, arrival, pick in arrivals:
+            tr = Trace(self.wavelet(times - arrival), header=dict(
+                starttime=origin_time, sampling_rate=self.samp_rate))
+            tr.id = seed_id
+            stream += tr
+            event.picks.append(Pick(
+                time=origin_time + pick, phase_hint=phase,
+                waveform_id=WaveformStreamID(seed_string=seed_id)))
+        return event, stream
+
+    def differential_times(self, arrivals1, arrivals2, **kwargs):
+        event1, st1 = self.make_event(UTCDateTime(2020, 1, 1), arrivals1)
+        event2, st2 = self.make_event(UTCDateTime(2020, 1, 2), arrivals2)
+        diff_times, _ = compute_differential_times(
+            catalog=Catalog([event1, event2]), correlation=True,
+            stream_dict={event1.resource_id.id: st1,
+                         event2.resource_id.id: st2},
+            min_link=1, min_cc=0.0, max_workers=1, **kwargs)
+        pair, = diff_times[event1.resource_id.id]
+        return {obs.station: obs.tt1 - obs.tt2 for obs in pair.obs}, pair
+
+    def test_picks_between_samples(self):
+        """ Without interpolation we should be within half a sample. """
+        rng = np.random.default_rng(42)
+        arrivals = 5 + rng.uniform(0, 3, (2, 20))
+        picks = arrivals + rng.uniform(-.05, .05, (2, 20))
+        dts, _ = self.differential_times(
+            *[[(f"NZ.S{i}.10.HHZ", "P", arrivals[j][i], picks[j][i])
+               for i in range(20)] for j in range(2)],
+            extract_len=2.0, pre_pick=0.5, shift_len=0.2)
+        self.assertEqual(len(dts), 20)
+        for i in range(20):
+            self.assertLessEqual(
+                abs(dts[f"S{i}"] - (arrivals[0][i] - arrivals[1][i])),
+                0.5 / self.samp_rate + 1e-4)
+
+    def test_inexact_window_length(self):
+        """ 1.1 * 100 is not exactly 110. """
+        self.assertNotEqual(1.1 * self.samp_rate, 110)
+        dts, _ = self.differential_times(
+            [("NZ.FOZ.10.HHZ", "P", 5.0, 5.0)],
+            [("NZ.FOZ.10.HHZ", "P", 5.4, 5.43)],
+            extract_len=1.1, pre_pick=0.2, shift_len=0.2)
+        self.assertAlmostEqual(dts["FOZ"], -0.4, 5)
+
+    def test_different_picks_on_horizontals(self):
+        """ Travel-times should come from the channel correlated. """
+        _, pair = self.differential_times(
+            [("NZ.FOZ.10.HHN", "S", 5.0, 5.0),
+             ("NZ.FOZ.10.HHE", "S", 5.0, 5.06)],
+            [("NZ.FOZ.10.HHN", "S", 5.4, 5.4),
+             ("NZ.FOZ.10.HHE", "S", 5.4, 5.46)],
+            extract_len=2.0, pre_pick=0.5, shift_len=0.2)
+        self.assertEqual(len(pair.obs), 2)
+        for obs in pair.obs:
+            self.assertAlmostEqual(obs.tt1 - obs.tt2, -0.4, 5)
 
 
 class TestCatalogMethods(unittest.TestCase):
@@ -223,8 +300,10 @@ class TestCatalogMethods(unittest.TestCase):
                                        if o.station == obs.station and
                                        o.phase == obs.phase][0]
                             self.assertEqual(obs.tt1, cat_obs.tt1)
+                            # Picks can be up to one sample (0.01 s) from
+                            # the start of the data correlated
                             self.assertLessEqual(
-                                abs(obs.tt2 - cat_obs.tt2), shift_len)
+                                abs(obs.tt2 - cat_obs.tt2), shift_len + 0.01)
                             self.assertLessEqual(obs.weight, 1.0)
 
     def test_compute_correlations_strange_lengths(self):
