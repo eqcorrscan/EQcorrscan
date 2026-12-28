@@ -133,6 +133,16 @@ class TestCorrelationTiming(unittest.TestCase):
         for obs in pair.obs:
             self.assertAlmostEqual(obs.tt1 - obs.tt2, -0.4, 5)
 
+    def test_multiple_locations(self):
+        """ Use the pick on the location code that was correlated. """
+        for order in (1, -1):
+            dts, _ = self.differential_times(
+                [("NZ.FOZ.20.HHZ", "P", 5.1, 5.1),
+                 ("NZ.FOZ.10.HHZ", "P", 5.0, 5.0)][::order],
+                [("NZ.FOZ.10.HHZ", "P", 5.4, 5.4)],
+                extract_len=2.0, pre_pick=0.5, shift_len=0.2)
+            self.assertAlmostEqual(dts["FOZ"], -0.4, 5)
+
 
 class TestCatalogMethods(unittest.TestCase):
     @classmethod

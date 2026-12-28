@@ -297,13 +297,18 @@ def _prepare_stream(stream, event, extract_len, pre_pick, seed_pick_ids=None):
 
 # Time calculators
 
-def _get_first_pick(event, station, channel, phase_hint):
-    """ Get the earliest pick of a phase on a channel. """
-    picks = [p for p in event.picks
-             if p.phase_hint[0] == phase_hint
-             and p.waveform_id.station_code == station
-             and p.waveform_id.channel_code == channel]
-    return min(picks, key=lambda p: p.time)
+def _get_picked_traces(event, stream, phase_hint):
+    """
+    Get the earliest pick of a phase, and the trace cut around that pick, for
+    each channel. Keyed by (station, channel).
+    """
+    traces, picked = {tr.id: tr for tr in stream}, dict()
+    for pick in sorted(event.picks, key=lambda p: p.time):
+        tr = traces.get(pick.waveform_id.get_seed_string())
+        if tr is None or pick.phase_hint[0] != phase_hint:
+            continue
+        picked.setdefault((tr.stats.station, tr.stats.channel), (pick, tr))
+    return picked
 
 
 def _pick_offset(tr, pick, pre_pick):
@@ -447,18 +452,16 @@ def _compute_dt_correlations(catalog, master, min_link, event_id_mapper,
             ccc_out, used_chans = _concatenate_and_correlate(
                 template=_master_stream, streams=used_matched_streams,
                 cores=max_workers)
-            # Get the travel-time and trace offset for each master channel
-            master_tts, master_offsets = dict(), dict()
-            for tr in _master_stream:
-                channel = (tr.stats.station, tr.stats.channel)
-                pick = _get_first_pick(master, *channel, phase_hint)
-                master_tts[channel] = pick.time - master_origin_time
-                master_offsets[channel] = _pick_offset(tr, pick, pre_pick)
             # Convert ccc_out to pick-time
             for i, used_event_id in enumerate(used_event_ids):
-                matched_traces = {
-                    (tr.stats.station, tr.stats.channel): tr
-                    for tr in used_matched_streams[i]}
+                matched_stream = used_matched_streams[i]
+                matched_ids = {tr.id for tr in matched_stream}
+                matched_picks = _get_picked_traces(
+                    event_dict[used_event_id], matched_stream, phase_hint)
+                # Only the channels that were correlated with this event
+                master_picks = _get_picked_traces(
+                    master, [tr for tr in _master_stream
+                             if tr.id in matched_ids], phase_hint)
                 for j, chan in enumerate(used_chans[i]):
                     if not chan.used:
                         continue
@@ -472,12 +475,11 @@ def _compute_dt_correlations(catalog, master, min_link, event_id_mapper,
                     if cc_max < min_cc:
                         continue
                     shift -= shift_len
-                    pick = _get_first_pick(
-                        event_dict[used_event_id], *chan.channel, phase_hint)
+                    pick, matched_tr = matched_picks[chan.channel]
+                    master_pick, master_tr = master_picks[chan.channel]
                     # Correct for the picks not being on a sample
-                    shift += _pick_offset(
-                        matched_traces[chan.channel], pick, matched_pre_pick)
-                    shift -= master_offsets[chan.channel]
+                    shift += _pick_offset(matched_tr, pick, matched_pre_pick)
+                    shift -= _pick_offset(master_tr, master_pick, pre_pick)
                     try:
                         tt2 = pick.time - (
                                 event_dict[used_event_id].preferred_origin() or
@@ -497,7 +499,7 @@ def _compute_dt_correlations(catalog, master, min_link, event_id_mapper,
                         weight **= 2
                     diff_time.obs.append(
                         _DTObs(station=chan.channel[0],
-                               tt1=master_tts[chan.channel],
+                               tt1=master_pick.time - master_origin_time,
                                tt2=tt2, weight=weight,
                                phase=phase_hint[0]))
                     differential_times_dict.update({used_event_id: diff_time})
