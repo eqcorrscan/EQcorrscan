@@ -235,7 +235,7 @@ def _prepare_stream(stream, event, extract_len, pre_pick, seed_pick_ids=None):
 
     returns a dictionary of traces keyed by phase_hint.
     """
-    seed_pick_ids = seed_pick_ids or {
+    seed_pick_ids = seed_pick_ids if seed_pick_ids is not None else {
         SeedPickID(pick.waveform_id.get_seed_string(), pick.phase_hint[0])
         for pick in event.picks if pick.phase_hint.startswith(("P", "S"))}
     stream_sliced = defaultdict(Stream)
@@ -275,9 +275,11 @@ def _prepare_stream(stream, event, extract_len, pre_pick, seed_pick_ids=None):
 
         # If there is one sample too many after this remove the first one
         # by convention
-        n_samples_intended = extract_len * tr.stats.sampling_rate
+        # Round to cope with floating point error in extract_len
+        n_samples_intended = round(extract_len * tr.stats.sampling_rate)
         if len(tr.data) == n_samples_intended + 1:
             tr.data = tr.data[1:len(tr.data)]
+            tr.stats.starttime += tr.stats.delta
         # if tr.stats.endtime - tr.stats.starttime != extract_len:
         if tr.stats.npts < n_samples_intended:
             Logger.warning(
@@ -294,6 +296,30 @@ def _prepare_stream(stream, event, extract_len, pre_pick, seed_pick_ids=None):
 
 
 # Time calculators
+
+def _get_picked_traces(event, stream, phase_hint):
+    """
+    Get the earliest pick of a phase, and the trace cut around that pick, for
+    each channel. Keyed by seed id.
+    """
+    traces, picked = {tr.id: tr for tr in stream}, dict()
+    for pick in sorted(event.picks, key=lambda p: p.time):
+        tr = traces.get(pick.waveform_id.get_seed_string())
+        if tr is None or pick.phase_hint[0] != phase_hint:
+            continue
+        picked.setdefault(tr.id, (pick, tr))
+    return picked
+
+
+def _pick_offset(tr, pick, pre_pick):
+    """
+    Seconds between when a trace starts and when it was requested to start.
+
+    Picks do not usually fall on a sample, so traces cut around picks start up
+    to one sample away from pick.time - pre_pick.
+    """
+    return tr.stats.starttime - (pick.time - pre_pick)
+
 
 def _compute_dt_correlations(catalog, master, min_link, event_id_mapper,
                              stream_dict, min_cc, extract_len, pre_pick,
@@ -328,20 +354,11 @@ def _compute_dt_correlations(catalog, master, min_link, event_id_mapper,
         pick.phase_hint[0] in "PS" and
         pick.waveform_id.get_seed_string() in available_seed_ids}
     Logger.debug(f"Using channels: {master_seed_ids}")
-    # Dictionary of travel-times for master keyed by {station}_{phase_hint}
-    master_tts = dict()
     try:
         master_origin_time = (
             master.preferred_origin() or master.origins[0]).time
     except AttributeError:  # In case it's a SparseEvent
         master_origin_time = master.origin_time
-    for pick in master.picks:
-        if pick.phase_hint[0] not in "PS":
-            continue
-        tt1 = pick.time - master_origin_time
-        master_tts.update({
-            "{0}_{1}".format(
-                pick.waveform_id.station_code, pick.phase_hint[0]): tt1})
 
     matched_length = extract_len + (2 * shift_len)
     matched_pre_pick = pre_pick + shift_len
@@ -435,8 +452,13 @@ def _compute_dt_correlations(catalog, master, min_link, event_id_mapper,
             ccc_out, used_chans = _concatenate_and_correlate(
                 template=_master_stream, streams=used_matched_streams,
                 cores=max_workers)
+            master_picks = _get_picked_traces(
+                master, _master_stream, phase_hint)
             # Convert ccc_out to pick-time
             for i, used_event_id in enumerate(used_event_ids):
+                matched_picks = _get_picked_traces(
+                    event_dict[used_event_id], used_matched_streams[i],
+                    phase_hint)
                 for j, chan in enumerate(used_chans[i]):
                     if not chan.used:
                         continue
@@ -450,11 +472,11 @@ def _compute_dt_correlations(catalog, master, min_link, event_id_mapper,
                     if cc_max < min_cc:
                         continue
                     shift -= shift_len
-                    pick = [p for p in event_dict[used_event_id].picks
-                            if p.phase_hint[0] == phase_hint
-                            and p.waveform_id.station_code == chan.channel[0]
-                            and p.waveform_id.channel_code == chan.channel[1]]
-                    pick = sorted(pick, key=lambda p: p.time)[0]
+                    pick, matched_tr = matched_picks[chan.id]
+                    master_pick, master_tr = master_picks[chan.id]
+                    # Correct for the picks not being on a sample
+                    shift += _pick_offset(matched_tr, pick, matched_pre_pick)
+                    shift -= _pick_offset(master_tr, master_pick, pre_pick)
                     try:
                         tt2 = pick.time - (
                                 event_dict[used_event_id].preferred_origin() or
@@ -474,8 +496,7 @@ def _compute_dt_correlations(catalog, master, min_link, event_id_mapper,
                         weight **= 2
                     diff_time.obs.append(
                         _DTObs(station=chan.channel[0],
-                               tt1=master_tts["{0}_{1}".format(
-                                   chan.channel[0], phase_hint)],
+                               tt1=master_pick.time - master_origin_time,
                                tt2=tt2, weight=weight,
                                phase=phase_hint[0]))
                     differential_times_dict.update({used_event_id: diff_time})

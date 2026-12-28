@@ -15,6 +15,13 @@
   - Added pick-time declustering.
 - utils.correlate
   - Added option to produce "cc-squared" (cc * abs(cc)) detection statistic
+- utils.catalog_to_dd
+  - Bug-fix: correlation differential times (dt.cc) now account for picks that
+    do not fall on a sample, previously they were in error by up to one sample
+    (two for some values of extract_len). Travel-times for the master event are
+    now taken from the pick on the channel that was correlated.
+  - Bug-fix: channels that only differ in location code could be swapped in
+    correlation differential times.
 
 ## 0.5.0
 * core.match_filter.tribe
