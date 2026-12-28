@@ -235,7 +235,7 @@ def _prepare_stream(stream, event, extract_len, pre_pick, seed_pick_ids=None):
 
     returns a dictionary of traces keyed by phase_hint.
     """
-    seed_pick_ids = seed_pick_ids or {
+    seed_pick_ids = seed_pick_ids if seed_pick_ids is not None else {
         SeedPickID(pick.waveform_id.get_seed_string(), pick.phase_hint[0])
         for pick in event.picks if pick.phase_hint.startswith(("P", "S"))}
     stream_sliced = defaultdict(Stream)
@@ -300,14 +300,14 @@ def _prepare_stream(stream, event, extract_len, pre_pick, seed_pick_ids=None):
 def _get_picked_traces(event, stream, phase_hint):
     """
     Get the earliest pick of a phase, and the trace cut around that pick, for
-    each channel. Keyed by (station, channel).
+    each channel. Keyed by seed id.
     """
     traces, picked = {tr.id: tr for tr in stream}, dict()
     for pick in sorted(event.picks, key=lambda p: p.time):
         tr = traces.get(pick.waveform_id.get_seed_string())
         if tr is None or pick.phase_hint[0] != phase_hint:
             continue
-        picked.setdefault((tr.stats.station, tr.stats.channel), (pick, tr))
+        picked.setdefault(tr.id, (pick, tr))
     return picked
 
 
@@ -452,16 +452,13 @@ def _compute_dt_correlations(catalog, master, min_link, event_id_mapper,
             ccc_out, used_chans = _concatenate_and_correlate(
                 template=_master_stream, streams=used_matched_streams,
                 cores=max_workers)
+            master_picks = _get_picked_traces(
+                master, _master_stream, phase_hint)
             # Convert ccc_out to pick-time
             for i, used_event_id in enumerate(used_event_ids):
-                matched_stream = used_matched_streams[i]
-                matched_ids = {tr.id for tr in matched_stream}
                 matched_picks = _get_picked_traces(
-                    event_dict[used_event_id], matched_stream, phase_hint)
-                # Only the channels that were correlated with this event
-                master_picks = _get_picked_traces(
-                    master, [tr for tr in _master_stream
-                             if tr.id in matched_ids], phase_hint)
+                    event_dict[used_event_id], used_matched_streams[i],
+                    phase_hint)
                 for j, chan in enumerate(used_chans[i]):
                     if not chan.used:
                         continue
@@ -475,8 +472,8 @@ def _compute_dt_correlations(catalog, master, min_link, event_id_mapper,
                     if cc_max < min_cc:
                         continue
                     shift -= shift_len
-                    pick, matched_tr = matched_picks[chan.channel]
-                    master_pick, master_tr = master_picks[chan.channel]
+                    pick, matched_tr = matched_picks[chan.id]
+                    master_pick, master_tr = master_picks[chan.id]
                     # Correct for the picks not being on a sample
                     shift += _pick_offset(matched_tr, pick, matched_pre_pick)
                     shift -= _pick_offset(master_tr, master_pick, pre_pick)

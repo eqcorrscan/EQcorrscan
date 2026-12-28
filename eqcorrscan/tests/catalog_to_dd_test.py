@@ -142,6 +142,55 @@ class TestCorrelationTiming(unittest.TestCase):
                 [("NZ.FOZ.10.HHZ", "P", 5.4, 5.4)],
                 extract_len=2.0, pre_pick=0.5, shift_len=0.2)
             self.assertAlmostEqual(dts["FOZ"], -0.4, 5)
+        # Both locations at both events, with different errors on the picks
+        _, pair = self.differential_times(
+            [("NZ.FOZ.10.HHZ", "P", 5.0, 5.0),
+             ("NZ.FOZ.20.HHZ", "P", 5.0, 5.06)],
+            [("NZ.FOZ.10.HHZ", "P", 5.4, 5.4),
+             ("NZ.FOZ.20.HHZ", "P", 5.4, 5.4)],
+            extract_len=2.0, pre_pick=0.5, shift_len=0.2)
+        self.assertEqual(len(pair.obs), 2)
+        for obs in pair.obs:
+            self.assertAlmostEqual(obs.tt1 - obs.tt2, -0.4, 5)
+
+    def test_different_location_per_event(self):
+        """ Correlations should be matched to the right location code. """
+        locs = [f"{i}0" for i in range(1, 7)]
+        events, stream_dict = [], {}
+        arrivals = [[(loc, 5.0) for loc in locs]] + [
+            [(loc, 5.4 + i / 100)] for i, loc in enumerate(locs)]
+        for i, _arrivals in enumerate(arrivals):
+            event, st = self.make_event(
+                UTCDateTime(2020, 1, 1 + i),
+                [(f"NZ.FOZ.{loc}.HHZ", "P", t, t) for loc, t in _arrivals])
+            events.append(event)
+            stream_dict[event.resource_id.id] = st
+        diff_times, mapper = compute_differential_times(
+            catalog=Catalog(events), correlation=True,
+            stream_dict=stream_dict, min_link=1, min_cc=0.5, max_workers=1,
+            extract_len=2.0, pre_pick=0.5, shift_len=0.2)
+        pairs = {pair.event_id_2: pair
+                 for pair in diff_times[events[0].resource_id.id]}
+        self.assertEqual(len(pairs), len(locs))
+        for i, event in enumerate(events[1:]):
+            obs, = pairs[mapper[event.resource_id.id]].obs
+            self.assertAlmostEqual(obs.tt1 - obs.tt2, -0.4 - i / 100, 5)
+
+    def test_picks_not_matching_traces(self):
+        """ Wildcards in pick seed-ids are not used, but should not fail. """
+        for seed_id in ("NZ.FOZ.*.HHZ", "NZ.FOZ.10.hhz"):
+            event1, st1 = self.make_event(
+                UTCDateTime(2020, 1, 1), [("NZ.FOZ.10.HHZ", "P", 5.0, 5.0)])
+            event2, st2 = self.make_event(
+                UTCDateTime(2020, 1, 2), [("NZ.FOZ.10.HHZ", "P", 5.4, 5.4)])
+            event2.picks[0].waveform_id = WaveformStreamID(
+                seed_string=seed_id)
+            compute_differential_times(
+                catalog=Catalog([event1, event2]), correlation=True,
+                stream_dict={event1.resource_id.id: st1,
+                             event2.resource_id.id: st2},
+                min_link=1, min_cc=0.0, max_workers=1,
+                extract_len=2.0, pre_pick=0.5, shift_len=0.2)
 
 
 class TestCatalogMethods(unittest.TestCase):

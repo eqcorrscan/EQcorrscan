@@ -143,7 +143,7 @@ def _concatenate_and_correlate(streams, template, cores):
 
     All traces in a stream must have the same length.
     """
-    UsedChannel = namedtuple("UsedChannel", "channel used")
+    UsedChannel = namedtuple("UsedChannel", "channel used id")
 
     samp_rate = {tr.stats.sampling_rate for st in streams for tr in st}
     assert len(samp_rate) == 1, "Multiple sample rates found"
@@ -166,6 +166,8 @@ def _concatenate_and_correlate(streams, template, cores):
     # concatenate detection streams together.
     used_chans = [[] for _ in range(len(streams))]
     concatenated_stream = Stream()
+    # Same order as the correlations, which are sorted by seed id
+    chans = sorted(chans, key=lambda c: c.split('.'))
     for i, chan in enumerate(chans):
         start_index = 0
         for j, stream in enumerate(streams):
@@ -175,14 +177,15 @@ def _concatenate_and_correlate(streams, template, cores):
                 # No data for this channel in this stream
                 used_chans[j].append(UsedChannel(
                     channel=(chan.split('.')[1], chan.split('.')[-1]),
-                    used=False))
+                    used=False, id=chan))
                 start_index += channel_length
                 continue
             assert len(tr) == 1, "Multiple channels found for {0}".format(chan)
             data[i][start_index:start_index + tr[0].stats.npts] = tr[0].data
             start_index += channel_length
             used_chans[j].append(UsedChannel(
-                channel=(chan.split('.')[1], chan.split('.')[-1]), used=True))
+                channel=(chan.split('.')[1], chan.split('.')[-1]),
+                used=True, id=chan))
         net, sta, loc, chan = chan.split('.')
         concatenated_stream += Trace(
             data=data[i], header=dict(network=net, station=sta, channel=chan,
