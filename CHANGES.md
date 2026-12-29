@@ -10,6 +10,8 @@
 - core.match_filter.detection
   - Set detect-time correctly when earliest channel is unused in correlation
 - core.lag_calc
+  - Skip groups without matching waveforms in Party.lag_calc (#519) and
+    clarify the detection time reference (#474).
   - More stable extraction of data for correlation
 - utils.findpeaks
   - Added pick-time declustering.
