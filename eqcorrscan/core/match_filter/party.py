@@ -277,6 +277,44 @@ class Party(object):
                 Logger.warning('Family: %s not in party' % index)
                 return []
 
+    def __setitem__(self, index, family):
+        """
+        Replace one Family by integer position, including negative indices.
+
+        Positions index families, whereas ``len(party)`` counts detections.
+        Replacement cannot introduce a duplicate template name. To combine
+        detections for a template, use :meth:`append` instead.
+        """
+        if not isinstance(index, int):
+            raise TypeError("Expected an integer family index")
+        if not isinstance(family, Family):
+            raise TypeError("Expected a Family")
+        current = self.families[index]
+        name = family.template.name
+        if current.template.name != name and self.select(name) is not None:
+            raise ValueError("Party already contains template %s" % name)
+        self.families[index] = family
+
+    def append(self, family):
+        """
+        Add one Family in place and return this Party.
+
+        Like ``party += family``, this merges detections for a matching
+        template and appends a new family otherwise.
+
+        >>> from eqcorrscan import Family, Template
+        >>> party = Party()
+        >>> party.append(Family(template=Template(name='a')))
+        Party of 1 Families.
+        >>> party[0] = Family(template=Template(name='b'))
+        >>> party[0].template.name
+        'b'
+        """
+        if not isinstance(family, Family):
+            raise TypeError("Expected a Family")
+        self += family
+        return self
+
     def __iter__(self):
         return self.families.__iter__()
 
