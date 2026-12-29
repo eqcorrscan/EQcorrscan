@@ -972,7 +972,12 @@ class Party(object):
 
         :type stream: obspy.core.stream.Stream
         :param stream:
-            All the data needed to cut from - can be a gappy Stream.
+            Waveforms to cut from. A processing group with no matching
+            SEED IDs is skipped with a warning. For partial time coverage,
+            only detections with usable waveform windows are passed to
+            correlation. Include the template length and the allowed shift
+            on both sides when extracting data. The usual processing length
+            checks still apply to unprocessed streams.
         :type pre_processed: bool
         :param pre_processed:
             Whether the stream has been pre-processed or not to match the
@@ -1082,6 +1087,11 @@ class Party(object):
                 net, sta, loc, chan = seed_id.split('.')
                 template_stream += stream.select(
                     network=net, station=sta, location=loc, channel=chan)
+            if not template_stream:
+                Logger.warning(
+                    "No matching SEED IDs for template group %s, skipping",
+                    [t.name for t in template_group])
+                continue
             # Process once and only once for each group.
             Logger.info("Processing stream for group")
             processed_stream = family._process_streams(

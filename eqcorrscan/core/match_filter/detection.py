@@ -38,7 +38,14 @@ class Detection(object):
     :param template_name:
         The name of the template for which this detection was made.
     :type detect_time: obspy.core.utcdatetime.UTCDateTime
-    :param detect_time: Time of detection as an obspy UTCDateTime object
+    :param detect_time:
+        For matched filtering, the time at which the earliest template
+        trace used for the detection starts in the continuous data. This
+        precedes the nominal first pick by the template's ``prepick`` and
+        is distinct from the origin time. For example, with a 0.2 s
+        pre-pick and a second trace starting 0.5 s later, the nominal picks
+        are at ``detect_time + 0.2`` and ``detect_time + 0.7`` seconds.
+        Lag calculation can refine each pick independently.
     :type no_chans: int
     :param no_chans:
         The number of channels for which the cross-channel correlation sum
